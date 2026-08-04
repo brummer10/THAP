@@ -213,4 +213,6 @@ per-format SDK headers differ.
 
 ## Minimal examples
 
-Her you find minimal working examples demoing how to use this wrapper:
+Here you find minimal working examples demoing how to use this wrapper:
+[Synth Example](https://github.com/brummer10/THAP_Synth)
+[Gain Example](https://github.com/brummer10/THAP_Gain)
