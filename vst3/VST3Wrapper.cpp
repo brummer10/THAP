@@ -509,6 +509,33 @@ struct wrap_view : v3_plugin_view_cpp {
  ** v3_edit_controller
  */
 
+/****************************************************************
+ ** state streams: any size, any bytes (a state is not limited to text)
+ */
+
+static std::string read_state_stream(v3_bstream** stream, v3_bstream* s) {
+    std::string state;
+    char buf[4096];
+    for (;;) {
+        int32_t n = 0;
+        if (s->read(stream, buf, static_cast<int32_t>(sizeof(buf)), &n) != V3_OK || n <= 0) break;
+        state.append(buf, static_cast<size_t>(n));
+    }
+    return state;
+}
+
+static void write_state_stream(v3_bstream** stream, v3_bstream* s, const std::string& state) {
+    const char* p = state.data();
+    size_t left = state.size();
+    while (left > 0) {
+        const int32_t chunk = static_cast<int32_t>(left > 0x100000 ? 0x100000 : left);
+        int32_t written = 0;
+        if (s->write(stream, const_cast<char*>(p), chunk, &written) != V3_OK || written <= 0) break;
+        p += written;
+        left -= static_cast<size_t>(written);
+    }
+}
+
 struct wrap_controller : v3_edit_controller_cpp {
     std::atomic_int refcounter{1};
     IPluginClient* const plugin;
@@ -569,15 +596,8 @@ struct wrap_controller : v3_edit_controller_cpp {
         wrap_controller* const c = *static_cast<wrap_controller**>(self);
         if (stream == nullptr) return V3_INVALID_ARG;
         v3_bstream* const s = v3_cpp_obj(stream);
-        char buf[4096];
-        int32_t total = 0, n = 0;
-        do {
-            s->read(stream, buf + total, static_cast<int32_t>(sizeof(buf)) - 1 - total, &n);
-            total += n;
-        } while (n > 0 && total < static_cast<int32_t>(sizeof(buf)) - 1);
-
-        buf[total] = '\0';
-        if (total > 0) c->plugin->readState(std::string(buf, total));
+        const std::string state = read_state_stream(stream, s);
+        if (!state.empty()) c->plugin->readState(state);
 
         return V3_OK;
     }
@@ -590,8 +610,7 @@ struct wrap_controller : v3_edit_controller_cpp {
         v3_bstream* const s = v3_cpp_obj(stream);
         std::string state;
         c->plugin->saveState(&state);
-        int32_t written = 0;
-        s->write(stream, state.data(), static_cast<int32_t>(state.size()), &written);
+        write_state_stream(stream, s, state);
 
         return V3_OK;
     }
@@ -858,15 +877,8 @@ struct wrap_component : v3_component_cpp {
         wrap_component* const c = *static_cast<wrap_component**>(self);
         if (stream == nullptr) return V3_INVALID_ARG;
         v3_bstream* const s = v3_cpp_obj(stream);
-        char buf[4096];
-        int32_t total = 0, n = 0;
-        do {
-            s->read(stream, buf + total, static_cast<int32_t>(sizeof(buf)) - 1 - total, &n);
-            total += n;
-        } while (n > 0 && total < static_cast<int32_t>(sizeof(buf)) - 1);
-
-        buf[total] = '\0';
-        if (total > 0) c->plugin->readState(std::string(buf, total));
+        const std::string state = read_state_stream(stream, s);
+        if (!state.empty()) c->plugin->readState(state);
 
         return V3_OK;
     }
@@ -877,8 +889,7 @@ struct wrap_component : v3_component_cpp {
         v3_bstream* const s = v3_cpp_obj(stream);
         std::string state;
         c->plugin->saveState(&state);
-        int32_t written = 0;
-        s->write(stream, state.data(), static_cast<int32_t>(state.size()), &written);
+        write_state_stream(stream, s, state);
 
         return V3_OK;
     }

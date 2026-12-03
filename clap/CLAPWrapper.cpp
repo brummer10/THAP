@@ -254,18 +254,30 @@ static const clap_plugin_latency_t latency_extension = {
 static bool wrap_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
     plug->r->saveState(&plug->state);
-    stream->write(stream, plug->state.c_str(), strlen(plug->state.c_str()));
+    // the whole state, whatever its size: a stream may take it in several parts
+    const char *p = plug->state.data();
+    size_t left = plug->state.size();
+    while (left > 0) {
+        const int64_t w = stream->write(stream, p, left);
+        if (w <= 0) return false;
+        p += w;
+        left -= (size_t)w;
+    }
     return true;
 }
 
 static bool wrap_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
-    char _state[2048] = {0};
-    char *curr = _state;
-    int thisread = stream->read(stream, curr, 2047);
-    if (thisread < 0) return false;
-    _state[thisread] = '\0';
-    plug->state = _state;
+    // read until the end of the stream, whatever the size
+    std::string state;
+    char buf[4096];
+    for (;;) {
+        const int64_t n = stream->read(stream, buf, sizeof(buf));
+        if (n < 0) return false;
+        if (n == 0) break;
+        state.append(buf, (size_t)n);
+    }
+    plug->state = state;
     if (plug->isActive) plug->r->readState(plug->state);
     // actually applied in wrap_activate(), once the sample rate is known
     return true;
