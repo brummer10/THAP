@@ -15,6 +15,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstddef>
@@ -120,6 +122,25 @@ public:
      * @return Latency in samples.
      */
     virtual uint32_t getLatencySamples() const = 0;
+
+    /**
+     * @brief Tell the host that getLatencySamples() has a new value.
+     *
+     * For a plugin whose latency changes while it runs. Call it from any thread
+     * except the realtime thread. The format wrapper sets the callback, until
+     * then (and for a plugin that never calls it) nothing happens.
+     */
+    void notifyLatencyChanged() {
+        std::function<void()> cb;
+        { std::lock_guard<std::mutex> l(latMtx_); cb = latCb_; }
+        if (cb) cb();
+    }
+
+    /** @brief Used by the format wrappers, not by the plugin. */
+    void setLatencyChangedCallback(std::function<void()> cb) {
+        std::lock_guard<std::mutex> l(latMtx_);
+        latCb_ = std::move(cb);
+    }
 
     /**
      * @brief Process one block of audio, in place capable.
@@ -264,6 +285,10 @@ public:
      * @return true if the scale was applied, false if not supported.
      */
     virtual bool setGuiScale(double /*scale*/) { return false; }
+
+private:
+    std::mutex latMtx_;
+    std::function<void()> latCb_;
 };
 
 /**

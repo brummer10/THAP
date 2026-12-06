@@ -14,10 +14,12 @@
 #include <clap.h>
 #include <ext/params.h>
 #include <ext/note-ports.h>
+#include <ext/latency.h>
 #include <events.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <atomic>
 
 #include "PluginAPI.h"
 
@@ -41,6 +43,13 @@ struct wrap_plugin_t {
     std::string state;
     bool guiIsCreated;
     bool isActive;
+    // latency: while the plugin is active the host gets the value from activate()
+    // (the latency may only change when it is not active), a new one is applied by
+    // a restart of the plugin, which the plugin asks the host for
+    const clap_host_latency_t *hostLatency;
+    std::atomic<bool> running;
+    std::atomic<uint32_t> activeLatency;
+    std::atomic<bool> latencyPending;
     uint32_t width;
     uint32_t height;
 };
@@ -240,7 +249,21 @@ static const clap_plugin_note_ports_t note_ports = {
 
 static uint32_t wrap_latency_get(const clap_plugin_t *plugin) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
+    if (plug->running.load()) return plug->activeLatency.load();
     return plug->r->getLatencySamples();
+}
+
+// The plugin's latency changed, called from any thread.
+// active: the host has to restart the plugin, it reads the new value in activate().
+// not active: tell the host from the main thread.
+static void wrap_latency_changed(wrap_plugin_t *plug) {
+    if (plug->running.load()) {
+        if (plug->r->getLatencySamples() != plug->activeLatency.load())
+            plug->host->request_restart(plug->host);
+    } else if (plug->hostLatency) {
+        plug->latencyPending.store(true);
+        plug->host->request_callback(plug->host);
+    }
 }
 
 static const clap_plugin_latency_t latency_extension = {
@@ -395,6 +418,9 @@ static bool wrap_gui_set_size(const clap_plugin_t *plugin, uint32_t width, uint3
 
 // Main thread callback (plugins with their own main loop usually don't need this)
 static void wrap_on_main_thread(const clap_plugin_t *plugin) {
+    wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
+    if (plug->latencyPending.exchange(false) && !plug->running.load() && plug->hostLatency)
+        plug->hostLatency->changed(plug->host);
 }
 
 static const clap_plugin_gui_t extensionGUI = {
@@ -420,12 +446,17 @@ static const clap_plugin_gui_t extensionGUI = {
  */
 
 static bool wrap_init(const clap_plugin_t *plugin) {
+    wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
+    plug->hostLatency = (const clap_host_latency_t *)
+        plug->host->get_extension(plug->host, CLAP_EXT_LATENCY);
+    plug->r->setLatencyChangedCallback([plug]() { wrap_latency_changed(plug); });
     return true;
 }
 
 static void wrap_destroy(const clap_plugin_t *plugin) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
     wrap_gui_destroy(plugin);
+    plug->r->setLatencyChangedCallback(nullptr);
     delete plug->r;
     delete plug;
 }
@@ -538,11 +569,14 @@ static bool wrap_activate(const struct clap_plugin *plugin,
     plug->isActive = true;
     plug->r->selectVariant(plug->variantIndex);
     if (!plug->state.empty()) plug->r->readState(plug->state);
+    plug->activeLatency.store(plug->r->getLatencySamples());
+    plug->running.store(true);
     return true;
 }
 
 static void wrap_deactivate(const struct clap_plugin *plugin) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
+    plug->running.store(false);
     if (!plug->state.empty()) plug->state.clear();
 }
 

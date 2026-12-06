@@ -27,6 +27,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 
@@ -542,6 +544,15 @@ struct wrap_controller : v3_edit_controller_cpp {
     const int variantIndex;
     wrap_view* viewPtr = nullptr;
 
+    // The host's handler, for the latency. The plugin calls from its own thread, the
+    // callback holds the link, not the controller, so it stays valid after the
+    // controller is gone.
+    struct LatencyLink {
+        std::mutex m;
+        v3_component_handler** handler = nullptr;
+    };
+    std::shared_ptr<LatencyLink> latLink;
+
     explicit wrap_controller(IPluginClient* p, int variant) : plugin(p), variantIndex(variant) {
         query_interface = query_interface_controller;
         ref             = ref_controller;
@@ -563,9 +574,31 @@ struct wrap_controller : v3_edit_controller_cpp {
         ctrl.set_parameter_normalised       = set_parameter_normalised;
         ctrl.set_component_handler          = set_component_handler;
         ctrl.create_view                    = create_view;
+
+        latLink = std::make_shared<LatencyLink>();
+        std::shared_ptr<LatencyLink> l = latLink;
+        plugin->setLatencyChangedCallback([l]() {
+            std::lock_guard<std::mutex> g(l->m);
+            if (l->handler)
+                v3_cpp_obj(l->handler)->restart_component(l->handler, V3_RESTART_LATENCY_CHANGED);
+        });
     }
 
-    ~wrap_controller() { delete viewPtr; }
+    ~wrap_controller() {
+        set_handler(nullptr);
+        delete viewPtr;
+    }
+
+    void set_handler(v3_component_handler** h) {
+        if (h) v3_cpp_obj_ref(h);
+        v3_component_handler** old;
+        {
+            std::lock_guard<std::mutex> g(latLink->m);
+            old = latLink->handler;
+            latLink->handler = h;
+        }
+        if (old) v3_cpp_obj_unref(old);
+    }
 
     static v3_result V3_API query_interface_controller(void* self, const v3_tuid iid, void** iface) {
         wrap_controller* const c = *static_cast<wrap_controller**>(self);
@@ -697,7 +730,11 @@ struct wrap_controller : v3_edit_controller_cpp {
         return V3_OK;
     }
 
-    static v3_result V3_API set_component_handler(void*, v3_component_handler**) { return V3_OK; }
+    static v3_result V3_API set_component_handler(void* self, v3_component_handler** h) {
+        wrap_controller* const c = *static_cast<wrap_controller**>(self);
+        c->set_handler(h);
+        return V3_OK;
+    }
 
     static v3_plugin_view** V3_API create_view(void* self, const char*) {
         wrap_controller* const c = *static_cast<wrap_controller**>(self);
