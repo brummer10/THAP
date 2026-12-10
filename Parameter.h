@@ -11,6 +11,7 @@
 #include <vector>
 #include <cstring>
 #include <atomic>
+#include <mutex>
 
 #pragma once
 #ifndef PARAMETER_H_
@@ -35,6 +36,7 @@ struct Parameter {
     bool isStepped;     // is parameter toggled or use integer steps 
     int type;           // controller type 0 = float, 1 = double, 2 = int32_t, 3 = uint32_t,
     bool isDirty;       // a parameter have changed by the user (GUI)
+    bool isHidden = false;  // hidden from the host (set at run time, see Params::setParamHidden)
 };
 
 class Params {
@@ -84,6 +86,41 @@ public:
         return parameter[idx].isDirty;
     }
 
+    // Change what a registered parameter looks like, and hide or show it. The
+    // number of parameters can't change, the host reads the list once. Call it from
+    // the main thread of the host (the thread that loads the state), then tell the
+    // host with IPluginClient::notifyParametersChanged().
+    // May be called from any thread. The host reads the strings with
+    // getParameterInfo(), a copy made under the same lock.
+    void setParamInfo(int idx, const std::string& name, const std::string& group,
+                      double min, double max, double def, double step, bool isStepped) {
+        std::lock_guard<std::mutex> l(infoMtx_);
+        if (idx < 0 || idx >= static_cast<int>(parameter.size())) return;
+        Parameter& p = parameter[idx];
+        p.name = name;
+        p.group = group;
+        p.min = min;
+        p.max = max;
+        p.def = def;
+        p.step = step;
+        p.isStepped = isStepped;
+    }
+    void setParamHidden(int idx, bool hidden) {
+        std::lock_guard<std::mutex> l(infoMtx_);
+        if (idx < 0 || idx >= static_cast<int>(parameter.size())) return;
+        parameter[idx].isHidden = hidden;
+    }
+    bool isParamHidden(int idx) const {
+        std::lock_guard<std::mutex> l(infoMtx_);
+        if (idx < 0 || idx >= static_cast<int>(parameter.size())) return false;
+        return parameter[idx].isHidden;
+    }
+    // a copy of everything about a parameter, for the host (name, group, range, hidden)
+    Parameter getParameterInfo(int idx) const {
+        std::lock_guard<std::mutex> l(infoMtx_);
+        if (idx < 0 || idx >= static_cast<int>(parameter.size())) return Parameter{};
+        return parameter[idx];
+    }
     // get the parameter count
     int getParamCount() {
         return static_cast<int>(parameter.size());
@@ -169,6 +206,7 @@ public:
     }
 private:
     std::vector<Parameter> parameter;       // vector holding all parameters
+    mutable std::mutex infoMtx_;            // for what setParamInfo() changes
 
 };
 

@@ -47,6 +47,8 @@ struct wrap_plugin_t {
     // (the latency may only change when it is not active), a new one is applied by
     // a restart of the plugin, which the plugin asks the host for
     const clap_host_latency_t *hostLatency;
+    const clap_host_params_t *hostParams;
+    std::atomic<bool> paramsPending;
     std::atomic<bool> running;
     std::atomic<uint32_t> activeLatency;
     std::atomic<bool> latencyPending;
@@ -73,7 +75,7 @@ static bool params_get_info(const clap_plugin_t* plugin, uint32_t param_index, c
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
     Params& params = plug->r->params();
     if ((int)param_index >= params.getParamCount()) return false;
-    const auto& def = params.getParameter(param_index);
+    const Parameter def = params.getParameterInfo(param_index);   // a copy, it may change
     memset(param_info, 0, sizeof(*param_info));
     param_info->id = def.id;
     strncpy(param_info->name, def.name.c_str(), CLAP_NAME_SIZE-1);
@@ -84,7 +86,8 @@ static bool params_get_info(const clap_plugin_t* plugin, uint32_t param_index, c
     uint32_t flags = CLAP_PARAM_IS_AUTOMATABLE;
     if (def.isStepped) flags |= CLAP_PARAM_IS_STEPPED;
     const PluginVariantInfo& variant = getPluginDescriptor().variants[plug->variantIndex];
-    if (isHiddenInVariant(variant, (int)param_index)) flags |= CLAP_PARAM_IS_HIDDEN;
+    if (isHiddenInVariant(variant, (int)param_index) || def.isHidden) flags |= CLAP_PARAM_IS_HIDDEN;
+    if (def.isHidden) flags &= ~CLAP_PARAM_IS_AUTOMATABLE;
     param_info->flags = flags;
     param_info->cookie = nullptr;
     return true;
@@ -419,6 +422,10 @@ static bool wrap_gui_set_size(const clap_plugin_t *plugin, uint32_t width, uint3
 // Main thread callback (plugins with their own main loop usually don't need this)
 static void wrap_on_main_thread(const clap_plugin_t *plugin) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
+    // the parameters have another name, another range or are shown / hidden now
+    if (plug->paramsPending.exchange(false) && plug->hostParams)
+        plug->hostParams->rescan(plug->host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT |
+                                             CLAP_PARAM_RESCAN_VALUES);
     if (plug->latencyPending.exchange(false) && !plug->running.load() && plug->hostLatency)
         plug->hostLatency->changed(plug->host);
 }
@@ -450,6 +457,14 @@ static bool wrap_init(const clap_plugin_t *plugin) {
     plug->hostLatency = (const clap_host_latency_t *)
         plug->host->get_extension(plug->host, CLAP_EXT_LATENCY);
     plug->r->setLatencyChangedCallback([plug]() { wrap_latency_changed(plug); });
+    plug->hostParams = (const clap_host_params_t *)
+        plug->host->get_extension(plug->host, CLAP_EXT_PARAMS);
+    // rescan() is for the main thread: ask the host to call us there
+    plug->r->setParametersChangedCallback([plug]() {
+        if (!plug->hostParams) return;
+        plug->paramsPending.store(true);
+        plug->host->request_callback(plug->host);
+    });
     return true;
 }
 
@@ -457,6 +472,7 @@ static void wrap_destroy(const clap_plugin_t *plugin) {
     wrap_plugin_t *plug = (wrap_plugin_t *)plugin->plugin_data;
     wrap_gui_destroy(plugin);
     plug->r->setLatencyChangedCallback(nullptr);
+    plug->r->setParametersChangedCallback(nullptr);
     delete plug->r;
     delete plug;
 }

@@ -22,6 +22,7 @@
 #include "travesty/events.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -582,6 +583,13 @@ struct wrap_controller : v3_edit_controller_cpp {
             if (l->handler)
                 v3_cpp_obj(l->handler)->restart_component(l->handler, V3_RESTART_LATENCY_CHANGED);
         });
+        // titles, ranges and the hidden flag of the parameters changed
+        plugin->setParametersChangedCallback([l]() {
+            std::lock_guard<std::mutex> g(l->m);
+            if (l->handler)
+                v3_cpp_obj(l->handler)->restart_component(l->handler,
+                    V3_RESTART_PARAM_TITLES_CHANGED | V3_RESTART_PARAM_VALUES_CHANGED);
+        });
     }
 
     ~wrap_controller() {
@@ -657,7 +665,7 @@ struct wrap_controller : v3_edit_controller_cpp {
         wrap_controller* const c = *static_cast<wrap_controller**>(self);
         Params& params = c->plugin->params();
         if (idx < 0 || idx >= params.getParamCount()) return V3_INVALID_ARG;
-        const Parameter& def = params.getParameter(idx);
+        const Parameter def = params.getParameterInfo(idx);   // a copy, it may change
 
         std::memset(info, 0, sizeof(*info));
         info->param_id = static_cast<v3_param_id>(idx);
@@ -670,6 +678,10 @@ struct wrap_controller : v3_edit_controller_cpp {
         uint32_t flags = V3_PARAM_CAN_AUTOMATE;
         const PluginVariantInfo& variant = getPluginDescriptor().variants[c->variantIndex];
         if (isHiddenInVariant(variant, idx)) flags |= V3_PARAM_IS_HIDDEN;
+        if (def.isHidden) {
+            flags |= V3_PARAM_IS_HIDDEN;
+            flags &= ~static_cast<uint32_t>(V3_PARAM_CAN_AUTOMATE);
+        }
         info->flags = flags;
 
         return V3_OK;

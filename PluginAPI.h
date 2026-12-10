@@ -136,6 +136,25 @@ public:
         if (cb) cb();
     }
 
+    /**
+     * @brief Tell the host that the parameters changed what they look like (name,
+     * range, hidden, see Params::setParamInfo): the host reads them again.
+     * The number of parameters stays. Call it from the main thread of the host,
+     * for example when a state was loaded. Nothing happens until the wrapper
+     * has set the callback.
+     */
+    void notifyParametersChanged() {
+        std::function<void()> cb;
+        { std::lock_guard<std::mutex> l(parMtx_); cb = parCb_; }
+        if (cb) cb();
+    }
+
+    /** @brief Used by the format wrappers, not by the plugin. */
+    void setParametersChangedCallback(std::function<void()> cb) {
+        std::lock_guard<std::mutex> l(parMtx_);
+        parCb_ = std::move(cb);
+    }
+
     /** @brief Used by the format wrappers, not by the plugin. */
     void setLatencyChangedCallback(std::function<void()> cb) {
         std::lock_guard<std::mutex> l(latMtx_);
@@ -289,6 +308,8 @@ public:
 private:
     std::mutex latMtx_;
     std::function<void()> latCb_;
+    std::mutex parMtx_;
+    std::function<void()> parCb_;
 };
 
 /**
