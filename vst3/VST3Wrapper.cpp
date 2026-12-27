@@ -1084,18 +1084,32 @@ struct wrap_factory : v3_plugin_factory_cpp {
 };
 
 static wrap_factory* gFactory = nullptr;
+static int gModuleRefs = 0;
+
+// A host calls entry and exit in pairs, and more than one in a process may do
+// so (a plugin which scans for plugins finds itself): the last exit cleans up.
+static bool module_enter() {
+    ++gModuleRefs;
+    if (gFactory == nullptr) gFactory = new wrap_factory();
+    return true;
+}
+
+static bool module_leave() {
+    if (gModuleRefs > 0 && --gModuleRefs == 0) { delete gFactory; gFactory = nullptr; }
+    return true;
+}
 
 extern "C" {
 
 #if defined(__linux__)
-PLUGIN_EXPORT bool ModuleEntry(void*) { if (gFactory == nullptr) gFactory = new wrap_factory(); return true; }
-PLUGIN_EXPORT bool ModuleExit() { delete gFactory; gFactory = nullptr; return true; }
+PLUGIN_EXPORT bool ModuleEntry(void*) { return module_enter(); }
+PLUGIN_EXPORT bool ModuleExit() { return module_leave(); }
 #elif defined(__APPLE__)
-PLUGIN_EXPORT bool bundleEntry(void*) { if (gFactory == nullptr) gFactory = new wrap_factory(); return true; }
-PLUGIN_EXPORT bool bundleExit() { delete gFactory; gFactory = nullptr; return true; }
+PLUGIN_EXPORT bool bundleEntry(void*) { return module_enter(); }
+PLUGIN_EXPORT bool bundleExit() { return module_leave(); }
 #elif defined(_WIN32)
-PLUGIN_EXPORT bool InitDll() { if (gFactory == nullptr) gFactory = new wrap_factory(); return true; }
-PLUGIN_EXPORT bool ExitDll() { delete gFactory; gFactory = nullptr; return true; }
+PLUGIN_EXPORT bool InitDll() { return module_enter(); }
+PLUGIN_EXPORT bool ExitDll() { return module_leave(); }
 #endif
 
 PLUGIN_EXPORT void* GetPluginFactory() {
