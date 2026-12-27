@@ -66,6 +66,14 @@ struct PluginVariantInfo {
 };
 
 /**
+ * @brief Channel counts of the main input and output bus.
+ */
+struct ChannelLayout {
+    int inputs = 0;
+    int outputs = 0;
+};
+
+/**
  * @brief Static, format-agnostic description of the plugin, filled in once by the plugin implementation.
  */
 struct PluginDescriptor {
@@ -84,6 +92,13 @@ struct PluginDescriptor {
     int numInputChannels = 2;  ///< Fixed input channel count of the single main audio bus (1 = mono, 2 = stereo).
     int numOutputChannels = 2; ///< Fixed output channel count of the single main audio bus (1 = mono, 2 = stereo).
 
+    /**
+     * @brief Layouts the host may switch to, besides the one above (which is the
+     * default). Stereo (2) and quad (4) channels. Empty: fixed. VST3 only.
+     * process() gets the channel counts of the layout in use.
+     */
+    std::vector<ChannelLayout> channelLayouts;
+
     bool hasSidechainInput = false;  ///< Opt in to receive a sidechain input bus.
     int numSidechainChannels = 2;    ///< Fixed input channel count of the sidechain input bus.
 
@@ -99,6 +114,9 @@ struct PluginDescriptor {
 class IPluginClient {
 public:
     virtual ~IPluginClient() = default;
+
+    /** @brief The layout the host has picked, 0/0 while it is the default one. */
+    ChannelLayout channelLayout{};
 
     /**
      * @brief Initialize the audio engine.

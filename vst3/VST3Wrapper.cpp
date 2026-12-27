@@ -77,8 +77,16 @@ static v3_speaker_arrangement channelsToArrangement(int channels) {
     switch (channels) {
         case 1: return V3_SPEAKER_M;
         case 2: return V3_SPEAKER_L | V3_SPEAKER_R;
+        case 4: return V3_SPEAKER_L | V3_SPEAKER_R | V3_SPEAKER_LS | V3_SPEAKER_RS;   // quad
         default: return (channels > 0) ? ((v3_speaker_arrangement(1) << channels) - 1) : 0;
     }
+}
+
+// the layout in use: the one the host picked, else the default of the descriptor
+static ChannelLayout currentLayout(const IPluginClient* plugin) {
+    const PluginDescriptor& d = getPluginDescriptor();
+    if (plugin->channelLayout.inputs || plugin->channelLayout.outputs) return plugin->channelLayout;
+    return ChannelLayout{d.numInputChannels, d.numOutputChannels};
 }
 
 /****************************************************************
@@ -234,28 +242,35 @@ struct wrap_processor : v3_audio_processor_cpp {
         return --(*static_cast<wrap_processor**>(self))->refcounter;
     }
 
-    static v3_result V3_API set_bus_arrangements(void*, v3_speaker_arrangement* inputs, int32_t numIn,
+    static v3_result V3_API set_bus_arrangements(void* self, v3_speaker_arrangement* inputs, int32_t numIn,
                                                         v3_speaker_arrangement* outputs, int32_t numOut) {
         const PluginDescriptor& d = getPluginDescriptor();
         const int32_t expectedIn = d.hasSidechainInput ? 2 : 1;
         if (numIn != expectedIn || numOut != 1) return V3_NOT_IMPLEMENTED;
-        if (inputs[0] != channelsToArrangement(d.numInputChannels)) return V3_NOT_IMPLEMENTED;
         if (d.hasSidechainInput && inputs[1] != channelsToArrangement(d.numSidechainChannels))
             return V3_NOT_IMPLEMENTED;
-        if (outputs[0] != channelsToArrangement(d.numOutputChannels)) return V3_NOT_IMPLEMENTED;
+        // the default layout, or one of the further ones
+        std::vector<ChannelLayout> allowed = d.channelLayouts;
+        allowed.push_back({d.numInputChannels, d.numOutputChannels});
+        for (const ChannelLayout& l : allowed)
+            if (inputs[0] == channelsToArrangement(l.inputs) && outputs[0] == channelsToArrangement(l.outputs)) {
+                (*static_cast<wrap_processor**>(self))->plugin->channelLayout = l;
+                return V3_OK;
+            }
 
-        return V3_OK;
+        return V3_NOT_IMPLEMENTED;
     }
 
-    static v3_result V3_API get_bus_arrangement(void*, int32_t direction, int32_t idx, v3_speaker_arrangement* arr) {
+    static v3_result V3_API get_bus_arrangement(void* self, int32_t direction, int32_t idx, v3_speaker_arrangement* arr) {
         const PluginDescriptor& d = getPluginDescriptor();
+        const ChannelLayout layout = currentLayout((*static_cast<wrap_processor**>(self))->plugin);
         if (direction == V3_INPUT) {
-            if (idx == 0) { *arr = channelsToArrangement(d.numInputChannels); return V3_OK; }
+            if (idx == 0) { *arr = channelsToArrangement(layout.inputs); return V3_OK; }
             if (idx == 1 && d.hasSidechainInput) { *arr = channelsToArrangement(d.numSidechainChannels); return V3_OK; }
             return V3_INVALID_ARG;
         }
         if (idx != 0) return V3_INVALID_ARG;
-        *arr = channelsToArrangement(d.numOutputChannels);
+        *arr = channelsToArrangement(layout.outputs);
 
         return V3_OK;
     }
@@ -352,7 +367,8 @@ struct wrap_processor : v3_audio_processor_cpp {
         const bool sidechainActive = d.hasSidechainInput && data->num_input_buses >= 2;
         const int32_t sideInCh = sidechainActive ? data->inputs[1].num_channels : 0;
 
-        if (mainInCh != d.numInputChannels || outCh != d.numOutputChannels ||
+        const ChannelLayout layout = currentLayout(p->plugin);
+        if (mainInCh != layout.inputs || outCh != layout.outputs ||
             (sidechainActive && sideInCh != d.numSidechainChannels)) {
             const int32_t n = mainInCh < outCh ? mainInCh : outCh;
             for (int32_t ch = 0; ch < n; ++ch) {
@@ -861,8 +877,9 @@ struct wrap_component : v3_component_cpp {
         return 0;
     }
 
-    static v3_result V3_API get_bus_info(void*, int32_t mediaType, int32_t direction, int32_t idx, v3_bus_info* info) {
+    static v3_result V3_API get_bus_info(void* self, int32_t mediaType, int32_t direction, int32_t idx, v3_bus_info* info) {
         const PluginDescriptor& d = getPluginDescriptor();
+        const ChannelLayout layout = currentLayout((*static_cast<wrap_component**>(self))->plugin);
         std::memset(info, 0, sizeof(*info));
 
         if (mediaType == V3_AUDIO) {
@@ -870,7 +887,7 @@ struct wrap_component : v3_component_cpp {
                 if (idx == 0) {
                     info->media_type = V3_AUDIO;
                     info->direction = V3_INPUT;
-                    info->channel_count = d.numInputChannels;
+                    info->channel_count = layout.inputs;
                     asciiToUtf16(info->bus_name, "Audio Input", 128);
                     info->bus_type = V3_MAIN;
                     info->flags = V3_DEFAULT_ACTIVE;
@@ -894,7 +911,7 @@ struct wrap_component : v3_component_cpp {
             if (idx != 0) return V3_INVALID_ARG;
             info->media_type = V3_AUDIO;
             info->direction = V3_OUTPUT;
-            info->channel_count = d.numOutputChannels;
+            info->channel_count = layout.outputs;
             asciiToUtf16(info->bus_name, "Audio Output", 128);
             info->bus_type = V3_MAIN;
             info->flags = V3_DEFAULT_ACTIVE;
