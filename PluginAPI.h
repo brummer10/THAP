@@ -50,6 +50,23 @@ struct MidiEvent {
 };
 
 /**
+ * @brief Host transport at the start of the current block.
+ *
+ * Each has* flag tells whether the host provided the value.
+ */
+struct TransportInfo {
+    bool valid = false;        ///< The host delivered transport information.
+    bool playing = false;
+    bool hasTempo = false;
+    bool hasPosition = false;
+    bool hasTimeSig = false;
+    double tempo = 120.0;      ///< Quarter notes per minute.
+    double position = 0.0;     ///< Song position in quarter notes.
+    int numerator = 4;
+    int denominator = 4;
+};
+
+/**
  * @brief One independently instantiable plugin variant.
  *
  * A "variant" shares the same engine/GUI class but e.g. runs in a
@@ -178,6 +195,14 @@ public:
         std::lock_guard<std::mutex> l(latMtx_);
         latCb_ = std::move(cb);
     }
+
+    /**
+     * @brief Host transport for the upcoming block.
+     *
+     * Called on the realtime thread once per block, before processMidiIn()
+     * and process(). The default ignores it.
+     */
+    virtual void setTransport(const TransportInfo& /*transport*/) {}
 
     /**
      * @brief Process one block of audio, in place capable.

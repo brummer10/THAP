@@ -528,6 +528,21 @@ static clap_process_status wrap_process(const clap_plugin_t *plugin, const clap_
         }
     }
 
+    // Host transport, missing in a free running host
+    TransportInfo transport;
+    if (const clap_event_transport_t* t = process->transport) {
+        transport.valid = true;
+        transport.playing = (t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
+        transport.hasTempo = (t->flags & CLAP_TRANSPORT_HAS_TEMPO) != 0;
+        transport.hasPosition = (t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0;
+        transport.hasTimeSig = (t->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) != 0;
+        transport.tempo = t->tempo;
+        transport.position = (double)t->song_pos_beats / (double)CLAP_BEATTIME_FACTOR;
+        transport.numerator = t->tsig_num;
+        transport.denominator = t->tsig_denom;
+    }
+    plug->r->setTransport(transport);
+
     // MIDI input
     if (d.wantsMidiInput && nev > 0) {
         static constexpr uint32_t kMaxMidiEvents = 256; // dropped silently beyond this per block

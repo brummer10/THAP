@@ -336,6 +336,21 @@ struct wrap_processor : v3_audio_processor_cpp {
             params.controllerChanged.store(false, std::memory_order_release);
         }
 
+        // Host transport, the state bits are those of the VST3 ProcessContext
+        TransportInfo transport;
+        if (const v3_process_context* t = data->ctx) {
+            transport.valid = true;
+            transport.playing = (t->state & (1u << 1)) != 0;
+            transport.hasPosition = (t->state & (1u << 9)) != 0;
+            transport.hasTempo = (t->state & (1u << 10)) != 0;
+            transport.hasTimeSig = (t->state & (1u << 13)) != 0;
+            transport.tempo = t->bpm;
+            transport.position = t->project_time_quarters;
+            transport.numerator = t->time_sig_numerator;
+            transport.denominator = t->time_sig_denom;
+        }
+        p->plugin->setTransport(transport);
+
         // MIDI input
         const PluginDescriptor& d = getPluginDescriptor();
         if (d.wantsMidiInput && data->input_events != nullptr) {

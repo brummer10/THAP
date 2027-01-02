@@ -134,6 +134,25 @@ static void processReplacing(AEffect* effect, float** inputs, float** outputs, i
     const PluginDescriptor& d = getPluginDescriptor();
     const int totalInCh = d.numInputChannels + (d.hasSidechainInput ? d.numSidechainChannels : 0);
 
+    // Host transport
+    TransportInfo transport;
+    if (plug->host != nullptr) {
+        const VstTimeInfo* t = reinterpret_cast<const VstTimeInfo*>(plug->host(effect, audioMasterGetTime,
+            0, kVstPpqPosValid | kVstTempoValid | kVstTimeSigValid, nullptr, 0));
+        if (t != nullptr) {
+            transport.valid = true;
+            transport.playing = (t->flags & kVstTransportPlaying) != 0;
+            transport.hasPosition = (t->flags & kVstPpqPosValid) != 0;
+            transport.hasTempo = (t->flags & kVstTempoValid) != 0;
+            transport.hasTimeSig = (t->flags & kVstTimeSigValid) != 0;
+            transport.tempo = t->tempo;
+            transport.position = t->ppqPos;
+            transport.numerator = t->timeSigNumerator;
+            transport.denominator = t->timeSigDenominator;
+        }
+    }
+    plug->r->setTransport(transport);
+
     if (d.wantsMidiInput && plug->pendingMidiInCount > 0) {
         plug->r->processMidiIn(plug->pendingMidiIn, plug->pendingMidiInCount);
         plug->pendingMidiInCount = 0;
